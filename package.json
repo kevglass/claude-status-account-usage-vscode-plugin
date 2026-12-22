@@ -1,0 +1,43 @@
+{
+  "name": "claude-account-per-window",
+  "displayName": "Claude Code: Account per Window",
+  "description": "Pick which Claude account each VS Code window uses, and show the signed-in account and its usage in the status bar.",
+  "publisher": "local",
+  "version": "0.4.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "*"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "claudeAccountPerWindow.switch",
+        "title": "Switch Account for This Window",
+        "category": "Claude"
+      },
+      {
+        "command": "claudeAccountPerWindow.revealConfigDir",
+        "title": "Reveal This Window's Account Folder",
+        "category": "Claude"
+      }
+    ]
+  },
+  "scripts": {
+    "package": "vsce package --skip-license --allow-missing-repository",
+    "install-local": "vsce package --skip-license --allow-missing-repository -o claude-account-per-window.vsix && node install.mjs"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.0"
+  }
+}
