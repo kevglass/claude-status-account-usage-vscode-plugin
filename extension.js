@@ -75,6 +75,18 @@ function globalConfigPath(configDir) {
 }
 
 /**
+ * The macOS Keychain item holding a config directory's login.
+ * @param {string | undefined} configDir
+ */
+function keychainService(configDir) {
+  // Claude Code appends a hash of the directory when CLAUDE_CONFIG_DIR is set.
+  const suffix = configDir
+    ? '-' + crypto.createHash('sha256').update(configDir.normalize('NFC')).digest('hex').slice(0, 8)
+    : '';
+  return `Claude Code-credentials${suffix}`;
+}
+
+/**
  * The login Claude Code stored for a config directory: a Keychain item on macOS, a file elsewhere.
  * @param {string | undefined} configDir
  * @returns {Promise<string>} the stored JSON
@@ -83,14 +95,10 @@ function readCredentials(configDir) {
   if (process.platform !== 'darwin') {
     return fs.promises.readFile(path.join(configDir || path.join(os.homedir(), '.claude'), '.credentials.json'), 'utf8');
   }
-  // Claude Code appends a hash of the directory when CLAUDE_CONFIG_DIR is set.
-  const suffix = configDir
-    ? '-' + crypto.createHash('sha256').update(configDir.normalize('NFC')).digest('hex').slice(0, 8)
-    : '';
   return new Promise((resolve, reject) => {
     execFile(
       '/usr/bin/security',
-      ['find-generic-password', '-s', `Claude Code-credentials${suffix}`, '-w'],
+      ['find-generic-password', '-s', keychainService(configDir), '-w'],
       { timeout: 10000 },
       // Never pass the error on: it can carry the command's output.
       (error, stdout) => (error ? reject(new Error('no saved login found')) : resolve(stdout))
@@ -341,10 +349,100 @@ function warnIfClaudeSettingOverrides() {
   }
 }
 
+/**
+ * Remove a named account's saved login from the Keychain. Elsewhere it is a file in the account folder.
+ * @param {string} name
+ * @returns {Promise<void>}
+ */
+function deleteCredentials(name) {
+  if (process.platform !== 'darwin') {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    execFile(
+      '/usr/bin/security',
+      ['delete-generic-password', '-s', keychainService(accountDir(name))],
+      { timeout: 10000 },
+      // 44 means there was no such item: the account never signed in.
+      (error) => (error && error.code !== 44 ? reject(new Error('Keychain refused')) : resolve())
+    );
+  });
+}
+
+/**
+ * Ask which account to delete, confirm, then move its folder to the Trash and remove its login.
+ * The account this window is running on isn't offered, as Claude Code would write the folder again.
+ * @param {string} activeName
+ * @returns {Promise<string | undefined>} the deleted account's name, or undefined if nothing was deleted
+ */
+async function deleteAccount(activeName) {
+  const items = listAccounts()
+    .filter((name) => name !== activeName)
+    .map((name) => ({
+      label: name,
+      description: readAccount(accountDir(name))?.email || 'not signed in',
+      detail: tildify(accountDir(name)),
+    }));
+  if (!items.length) {
+    vscode.window.showInformationMessage(
+      'There is no account to delete. To delete the one this window is using, switch to another first.'
+    );
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    title: 'Delete a Claude account',
+    placeHolder: activeName ? `"${activeName}" is in use by this window, so it isn't listed` : 'Choose an account to delete',
+    matchOnDescription: true,
+  });
+  if (!picked) {
+    return undefined;
+  }
+  const name = picked.label;
+  const confirmed = await vscode.window.showWarningMessage(
+    `Delete the Claude account "${name}"?`,
+    {
+      modal: true,
+      detail:
+        `${picked.detail}, with its settings and session history, moves to the Trash. Its saved login is removed for good.\n\n` +
+        'Close or switch any other window using this account first.',
+    },
+    'Delete'
+  );
+  if (confirmed !== 'Delete') {
+    return undefined;
+  }
+  try {
+    await vscode.workspace.fs.delete(vscode.Uri.file(accountDir(name)), { recursive: true, useTrash: true });
+  } catch (error) {
+    vscode.window.showErrorMessage(
+      `Couldn't delete the account "${name}": ${error instanceof Error ? error.message : error}`
+    );
+    return undefined;
+  }
+  try {
+    await deleteCredentials(name);
+  } catch {
+    vscode.window.showWarningMessage(
+      `Deleted the account "${name}", but couldn't remove its login. Delete "${keychainService(accountDir(name))}" in Keychain Access.`
+    );
+    return name;
+  }
+  vscode.window.showInformationMessage(`Deleted the Claude account "${name}".`);
+  return name;
+}
+
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   /** The account this window's Claude Code is actually running on (fixed until reload). */
-  const activeName = context.workspaceState.get(STATE_KEY, '');
+  let activeName = context.workspaceState.get(STATE_KEY, '');
+  // Deleted from another window: don't bring it back as an empty folder.
+  if (activeName && !fs.existsSync(accountDir(activeName))) {
+    vscode.window.showWarningMessage(
+      `The Claude account "${activeName}" no longer exists, so this window is using Default.`
+    );
+    activeName = '';
+    context.workspaceState.update(STATE_KEY, activeName);
+  }
   applyEnvironment(context, activeName);
 
   const claude = vscode.extensions.getExtension(CLAUDE_EXTENSION_ID);
@@ -465,7 +563,14 @@ function activate(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeAccountPerWindow.switch', async () => {
-      const chosen = await pickAccount(context.workspaceState.get(STATE_KEY, ''));
+      const chosen = await pickAccount(context.workspaceState.get(STATE_KEY, ''), async () => {
+        const deleted = await deleteAccount(activeName);
+        // It may have been chosen for this window but not yet reloaded into.
+        if (deleted && deleted === context.workspaceState.get(STATE_KEY, '')) {
+          await context.workspaceState.update(STATE_KEY, activeName);
+          refresh();
+        }
+      });
       if (chosen === undefined) {
         return;
       }
@@ -492,10 +597,11 @@ function activate(context) {
 
 /**
  * @param {string} current
+ * @param {() => Promise<void>} onDelete runs the "Delete account" steps
  * @returns {Promise<string | undefined>} the chosen account name ('' = Default), or undefined if cancelled
  */
-async function pickAccount(current) {
-  /** @typedef {vscode.QuickPickItem & { account?: string, add?: boolean }} Item */
+async function pickAccount(current, onDelete) {
+  /** @typedef {vscode.QuickPickItem & { account?: string, add?: boolean, remove?: boolean }} Item */
   /** @param {string} name @param {string | undefined} dir @returns {Item} */
   const itemFor = (name, dir) => {
     const account = readAccount(dir);
@@ -509,11 +615,15 @@ async function pickAccount(current) {
 
   /** @type {Item[]} */
   const items = [itemFor('', inheritedConfigDir)];
-  for (const name of listAccounts()) {
+  const names = listAccounts();
+  for (const name of names) {
     items.push(itemFor(name, accountDir(name)));
   }
   items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
   items.push({ label: '$(add) Add account…', add: true });
+  if (names.length) {
+    items.push({ label: '$(trash) Delete account…', remove: true });
+  }
 
   const picked = await vscode.window.showQuickPick(items, {
     title: 'Claude account for this window',
@@ -521,6 +631,10 @@ async function pickAccount(current) {
     matchOnDescription: true,
   });
   if (!picked) {
+    return undefined;
+  }
+  if (picked.remove) {
+    await onDelete();
     return undefined;
   }
   if (!picked.add) {

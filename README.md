@@ -26,7 +26,7 @@ Each account has its own settings, MCP servers, history and sessions. Copy `~/.c
 2. Choose **Add account…** and enter a name, such as `work`. Then reload the window.
 3. Open the Claude Code panel. It asks you to sign in, and that login stays with this account.
 
-To remove an account, delete its folder under `~/.claude-accounts`. Its Keychain item (`Claude Code-credentials-<hash>`) can be deleted in Keychain Access.
+To remove an account, choose **Delete account…** in the same list. After you confirm, its folder (settings and session history included) moves to the Trash and its saved login is removed. **Default** and the account this window is running on can't be deleted. Switch or close other windows using the account first, as a running Claude session would write the folder again.
 
 If `claudeCode.environmentVariables` sets `CLAUDE_CONFIG_DIR`, that setting overrides this extension, and the extension warns you.
 
