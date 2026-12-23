@@ -28,6 +28,8 @@ const { execFile } = require('child_process');
 
 const CLAUDE_EXTENSION_ID = 'anthropic.claude-code';
 const STATE_KEY = 'claudeAccountPerWindow.account';
+/** Holds the account name Remote Control was left on for in this folder ('' = Default); unset when off. */
+const REMOTE_STATE_KEY = 'claudeAccountPerWindow.remoteControl';
 const ENV_NAME = 'CLAUDE_CONFIG_DIR';
 const ACCOUNT_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const WATCH_INTERVAL_MS = 2000;
@@ -431,6 +433,157 @@ async function deleteAccount(activeName) {
   return name;
 }
 
+/**
+ * The claude program to run: the one inside the Claude Code extension, so it matches the
+ * panel, or else the one installed for the terminal.
+ * @returns {string | undefined}
+ */
+function findClaude() {
+  const extension = vscode.extensions.getExtension(CLAUDE_EXTENSION_ID);
+  const exe = process.platform === 'win32' ? 'claude.exe' : 'claude';
+  const candidates = [path.join(os.homedir(), '.local', 'bin', exe)];
+  if (extension) {
+    candidates.unshift(path.join(extension.extensionPath, 'resources', 'native-binary', exe));
+  }
+  return candidates.find((file) => fs.existsSync(file));
+}
+
+/**
+ * The status bar button that runs `claude remote-control` for this window's folder and account,
+ * so new sessions can be started here from claude.ai/code or the Claude mobile app.
+ *
+ * It runs in a VS Code terminal because the server needs one: it asks for confirmation the first
+ * time, and shows its status and QR code there. The server ends with the window, so the choice is
+ * remembered and the server started again when the folder is next opened.
+ * @param {vscode.ExtensionContext} context
+ * @param {string} accountName the account this window is running on
+ */
+function setUpRemoteControl(context, accountName) {
+  const folder = vscode.workspace.workspaceFolders?.find((f) => f.uri.scheme === 'file');
+  /** @type {vscode.Terminal | undefined} */
+  let terminal;
+
+  const status = vscode.window.createStatusBarItem(
+    'claudeAccountPerWindow.remoteControl',
+    vscode.StatusBarAlignment.Right,
+    // Just right of the account.
+    99
+  );
+  status.name = 'Claude Remote Control';
+  status.command = 'claudeAccountPerWindow.toggleRemoteControl';
+
+  const refresh = () => {
+    if (!folder) {
+      status.hide();
+      return;
+    }
+    const tip = new vscode.MarkdownString(undefined, true);
+    if (terminal) {
+      status.text = '$(radio-tower) Remote on';
+      tip.appendMarkdown('**Claude Remote Control is running**\n\n');
+      tip.appendMarkdown('Start sessions in this folder from claude.ai/code or the Code tab of the Claude mobile app, signed in to the same account.\n\n');
+      tip.appendMarkdown('Its terminal, "Claude Remote Control", shows the connection status and any question it is waiting on.\n\n');
+      tip.appendMarkdown('Click to turn off. Sessions started remotely will stop.');
+    } else {
+      status.text = '$(circle-slash) Remote off';
+      tip.appendMarkdown('**Claude Remote Control is off**\n\n');
+      tip.appendMarkdown('Click to allow new sessions in this folder to be started from claude.ai/code or the Claude mobile app.');
+    }
+    status.tooltip = tip;
+    status.show();
+  };
+
+  /** @param {boolean} on */
+  const remember = (on) => context.workspaceState.update(REMOTE_STATE_KEY, on ? accountName : undefined);
+
+  /** @param {boolean} show bring the terminal forward, for its first-run question and QR code */
+  const start = (show) => {
+    if (!folder || terminal) {
+      return;
+    }
+    const claude = findClaude();
+    if (!claude) {
+      vscode.window.showErrorMessage("Couldn't find the claude program. Install the Claude Code extension, then try again.");
+      return;
+    }
+    terminal = vscode.window.createTerminal({
+      name: 'Claude Remote Control',
+      iconPath: new vscode.ThemeIcon('radio-tower'),
+      shellPath: claude,
+      // No session is created up front, or every window reload would add an empty one to the list.
+      shellArgs: ['remote-control', '--name', folder.name, '--spawn', 'same-dir', '--no-create-session-in-dir'],
+      cwd: folder.uri,
+      // null removes the variable.
+      env: { [ENV_NAME]: configDirFor(accountName) ?? null },
+      // Not restored by VS Code after a reload: it is started afresh below instead.
+      isTransient: true,
+    });
+    if (show) {
+      terminal.show();
+    }
+    remember(true);
+    refresh();
+  };
+
+  const stop = () => {
+    const running = terminal;
+    terminal = undefined;
+    remember(false);
+    refresh();
+    running?.dispose();
+  };
+
+  context.subscriptions.push(
+    status,
+    vscode.window.onDidCloseTerminal((closed) => {
+      if (closed !== terminal) {
+        return;
+      }
+      terminal = undefined;
+      const exit = closed.exitStatus;
+      if (exit?.reason === vscode.TerminalExitReason.Shutdown) {
+        // The window is closing: stay on for next time.
+        return;
+      }
+      remember(false);
+      refresh();
+      // 130 is Ctrl+C.
+      if (exit?.reason === vscode.TerminalExitReason.Process && exit.code !== 0 && exit.code !== 130) {
+        vscode.window.showWarningMessage(
+          `Claude Remote Control stopped (exit code ${exit.code ?? 'unknown'}). Run it in a terminal to see why.`,
+          'Turn On Again',
+          'Run in Terminal'
+        ).then((choice) => {
+          if (choice === 'Turn On Again') {
+            start(true);
+          } else if (choice === 'Run in Terminal') {
+            // An ordinary shell stays open after the command fails, so its message can be read.
+            const shell = vscode.window.createTerminal({ name: 'Claude Remote Control (check)', cwd: folder?.uri });
+            shell.show();
+            const claude = findClaude();
+            shell.sendText(`${claude ? `"${claude}"` : 'claude'} remote-control`);
+          }
+        });
+      }
+    }),
+    vscode.commands.registerCommand('claudeAccountPerWindow.toggleRemoteControl', () => {
+      if (!folder) {
+        vscode.window.showInformationMessage('Open a folder first: Remote Control starts sessions in the folder this window has open.');
+      } else if (terminal) {
+        stop();
+      } else {
+        start(true);
+      }
+    })
+  );
+
+  refresh();
+  // Only for the account it was turned on for, so switching account doesn't open up the new one.
+  if (context.workspaceState.get(REMOTE_STATE_KEY) === accountName) {
+    start(false);
+  }
+}
+
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
   /** The account this window's Claude Code is actually running on (fixed until reload). */
@@ -560,6 +713,7 @@ function activate(context) {
   context.subscriptions.push({ dispose: () => { clearInterval(countdown); clearInterval(poll); } });
   refresh();
   fetchUsage();
+  setUpRemoteControl(context, activeName);
 
   context.subscriptions.push(
     vscode.commands.registerCommand('claudeAccountPerWindow.switch', async () => {

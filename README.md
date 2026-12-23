@@ -28,6 +28,16 @@ Each account has its own settings, MCP servers, history and sessions. Copy `~/.c
 
 To remove an account, choose **Delete account…** in the same list. After you confirm, its folder (settings and session history included) moves to the Trash and its saved login is removed. **Default** and the account this window is running on can't be deleted. Switch or close other windows using the account first, as a running Claude session would write the folder again.
 
+## Remote Control
+
+**Remote off / Remote on**, next to the account in the status bar, controls whether new Claude sessions can be started in this window's folder from claude.ai/code or the Claude mobile app (**Code** tab, then this computer under **Devices**). Sign in there with the same account.
+
+- Turning it on runs `claude remote-control` in a terminal called **Claude Remote Control**. The first time, answer its question there. The terminal also shows the connection status, and a QR code when you press space.
+- Sessions work directly in the open folder, so two at once can overwrite each other's edits. Press `w` in the terminal to give each new one its own git worktree.
+- It runs only while the window is open and the computer is awake. If it was on when the window closed, it starts again when you reopen the folder with the same account.
+- Turning it off, or closing its terminal, stops the sessions that were started remotely.
+- "Remote on" means the server is running. Look in the terminal to check it has connected.
+
 If `claudeCode.environmentVariables` sets `CLAUDE_CONFIG_DIR`, that setting overrides this extension, and the extension warns you.
 
 ## Build and install

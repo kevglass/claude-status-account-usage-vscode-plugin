@@ -3,7 +3,7 @@
   "displayName": "Claude Code: Account per Window",
   "description": "Pick which Claude account each VS Code window uses, and show the signed-in account and its usage in the status bar.",
   "publisher": "local",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "license": "UNLICENSED",
   "private": true,
   "engines": {
@@ -24,6 +24,11 @@
       {
         "command": "claudeAccountPerWindow.switch",
         "title": "Switch Account for This Window",
+        "category": "Claude"
+      },
+      {
+        "command": "claudeAccountPerWindow.toggleRemoteControl",
+        "title": "Toggle Remote Control for This Folder",
         "category": "Claude"
       },
       {
